@@ -1,4 +1,4 @@
-"""Makryvelios Research Analytics & Econometrics Workbench v6.4.0-rc4.
+"""Makryvelios Research Analytics & Econometrics Workbench v6.4.0-rc5.
 
 Run locally:  streamlit run app.py
 """
@@ -143,7 +143,7 @@ section[data-testid="stSidebar"] [data-testid="stTextInput"] input::placeholder{
 .stApp [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] *{color:#fff!important;-webkit-text-fill-color:#fff!important}
 
 </style>
-<div class="hero"><span class="status">RESEARCH WORKBENCH v6.4.0-rc4 · ALL v5.7.2 + EARLIER CAPABILITIES RETAINED</span><h1>Makryvelios Research Intelligence</h1><p>Prepare data · Analyse · Validate · Publish. Your datasets, your research, your API keys.</p></div>
+<div class="hero"><span class="status">RESEARCH WORKBENCH v6.4.0-rc5 · ALL v5.7.2 + EARLIER CAPABILITIES RETAINED</span><h1>Makryvelios Research Intelligence</h1><p>Prepare data · Analyse · Validate · Publish. Your datasets, your research, your API keys.</p></div>
 """, unsafe_allow_html=True)
 
 
