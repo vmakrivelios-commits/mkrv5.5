@@ -216,6 +216,9 @@ def run_one(m,key,p):
         if key=='S6':x=m.greedy(np.array(d['first_probability']),secondary=m.s)
     elif key=='S7':
         need(set(p)=={'gamma','deviation_column'},'Explicit robust uncertainty budget and deviations required'); n=m.n; dev=m.col(p['deviation_column'],0); gam=num(p['gamma'],'gamma',0,n); R=hstack([diags(dev),csr_matrix(-np.ones((n,1))),-eye(n)]); z=m.optimize(np.r_[m.s,-gam,-np.ones(n)],aux=n+1,extra=[(R,-np.inf,0)]); x=z[:n].astype(bool)
+    elif key=='PB' and 'rounds' in p:
+        from ita_pb_rc5 import adaptive
+        x,d=adaptive(m,p)
     elif key=='PB':
         need(set(p)-{'check_all_optima'}=={'need_column','need_threshold','category_column','scenarios','families','final'},'Explicit policy family required'); C=m.col(p['need_column']); mask=C>=num(p['need_threshold'],'need threshold'); X={}; summary=[]
         for sc in p['scenarios']:
@@ -383,4 +386,7 @@ def execute(f,p,cache=None):
     X=np.array([v['selected'] for v in results.values()],bool);tables['ITA descriptive method consensus']=pd.DataFrame({'project_id':m.ids,'methods_selected':X.sum(0),'methods_compared':len(X),'unanimously_selected':X.all(0),'unanimously_rejected':(~X).all(0)})
     ext.verify(m,results,tables,methods)
     tables['ITA execution receipt']=pd.DataFrame([dict(method=k,rows=m.n,selected=int(sum(r['selected'])),pairs=len(tables['ITA pairwise comparison']),solves=len(r['solver_log']),status='reconciled') for k,r in results.items()])
+    if 'PB' in results and results['PB']['details'].get('rc5_adaptive'):
+        from ita_pb_rc5 import tables_from_details
+        tables.update(tables_from_details(m,results['PB']['details']))
     return tables,diag
