@@ -387,6 +387,13 @@ def execute(f,p,cache=None):
         tables['ITA-PB numerical envelope metric bounds']=pd.DataFrame(v['numeric_metric_bounds'])
         tables['ITA-PB direct check summary']=pd.DataFrame(v['direct_check_summary'])
         tables['ITA-PB row permutation checks']=pd.DataFrame(v['row_permutation_checks'])
+        if v.get('rpm_global_dominance_challenge') is not None:
+            rb=v['rpm_global_dominance_challenge']
+            tables['ITA-PB RPM global dominance challenge']=pd.DataFrame(rb['aggregate'])
+            tables['ITA-PB RPM challenge summary']=pd.DataFrame(rb['summary'])
+            if 'exact_conditional_slice' in rb:
+                sl=rb['exact_conditional_slice']
+                tables['ITA-PB RPM conditional slice']=pd.DataFrame(sl['aggregate'] or [{'status':sl['status']}])
     baseline={'H':'S8','V5':'S10','V7':'S5',**{k:'S1' for k in ['PB','V1','V2','V3','V4','V6','V8','V9','V10']}}; rows=[]
     for k,b in baseline.items():
         if k not in results or b not in results:continue

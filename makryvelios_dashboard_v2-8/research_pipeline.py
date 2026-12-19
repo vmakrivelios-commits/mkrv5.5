@@ -130,6 +130,16 @@ def verified(root,state):
                 require(name in names,'Missing PB13 evidence '+name)
                 key=names[name]; path='03_execution/'+key+'.json'
                 require(state['tables'][key]['path']==path and path in registered and path[:-4]+'csv' in registered,'Unregistered PB13 evidence')
+        if 'rpm_benchmark_deltas' in a['params']['methods'].get('PB',{}).get('v13_validation',{}):
+            for name in ('ITA-PB RPM global dominance challenge','ITA-PB RPM challenge summary'):
+                require(name in names,'Missing RPM challenge evidence '+name)
+                key=names[name]; path='03_execution/'+key+'.json'
+                require(state['tables'][key]['path']==path and path in registered and path[:-4]+'csv' in registered,'Unregistered RPM evidence')
+        if 'rpm_exact_slice_size' in a['params']['methods'].get('PB',{}).get('v13_validation',{}):
+            name='ITA-PB RPM conditional slice'
+            require(name in names,'Missing RPM conditional slice evidence')
+            key=names[name]; path='03_execution/'+key+'.json'
+            require(state['tables'][key]['path']==path and path in registered and path[:-4]+'csv' in registered,'Unregistered RPM slice evidence')
         receipt=table_read(root,state,names['ITA execution receipt'])
         rows=receipt['data']
         require(len(rows)==len(methods) and {r[0] for r in rows}==methods and all(r[-1]=='reconciled' for r in rows),'Incomplete receipt')

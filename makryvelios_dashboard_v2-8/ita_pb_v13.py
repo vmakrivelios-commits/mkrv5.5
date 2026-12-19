@@ -255,7 +255,7 @@ def rule_pick(rows,limit,margin,weight_tol=1e-10):
 def run(m,p,cache=None):
     v=p['v13_validation']
     keys={"reference_selected_ids","reference_nominal_value","numeric_epsilon","bound_guard","absolute_epsilons","relative_epsilons","max_batch_rounds","lex_block_bits","loss_ceiling_pct","coverage_margins_pp","q_sensitivity","direct_target_ids","direct_sample_per_policy"}
-    req(isinstance(v,dict) and set(v)==keys,"Explicit v13 validation configuration required")
+    req(isinstance(v,dict) and set(v) in (keys,keys|{"rpm_benchmark_deltas"},keys|{"rpm_benchmark_deltas","rpm_exact_slice_size"}),"Explicit v13 validation configuration required")
     req(set(p)=={"need_column","need_threshold","category_column","scenarios","families","final","v13_validation"},"Invalid v13 policy configuration; legacy all-optima mode cannot be combined")
     eps=number(v['numeric_epsilon'],'numeric epsilon',1e-8,.01)
     guard=number(v['bound_guard'],'bound guard',1e-9,eps/4)
@@ -419,6 +419,14 @@ def run(m,p,cache=None):
     for r in valid:
         if not any(t['nominal_loss_pct']<=r['nominal_loss_pct']+tol and t['upper_coverage_pct']>=r['upper_coverage_pct']-tol and
                    (t['nominal_loss_pct']<r['nominal_loss_pct']-tol or t['upper_coverage_pct']>r['upper_coverage_pct']+tol) for t in valid):nd.append(r['id'])
+    rpm=None
+    if "rpm_benchmark_deltas" in v:
+        from ita_pb_rpm import benchmark
+        req("S1" not in X,"Reserved S1 reference ID in RPM challenge")
+        rpm=benchmark(m,{"S1":anchor,**X},v["rpm_benchmark_deltas"],eps,guard,cached)
+        if "rpm_exact_slice_size" in v:
+            from ita_pb_rpm import exact_slice
+            rpm["exact_conditional_slice"]=cached("PB13_RPM_exact_slice_v1",lambda:exact_slice(m,anchor,targeted,v["rpm_exact_slice_size"],v["rpm_benchmark_deltas"],eps,guard,scs,C,mask,cat))
     # For exact audit, retain the primary portfolios themselves, so the status
     # orientation and each witness can be independently checked from exports.
     detail={"rounds":rr,"project_details":project,"scenarios":summary,"equity_by_scenario":eqs,
@@ -429,7 +437,7 @@ def run(m,p,cache=None):
                    "family_certificates":fc,"family_membership_states":family_states,
                    "primary_choice":choice,"rule_all_representatives_canonical":all(c["tertiary_complete"] for c in canon.values()),"output_witness":endpoint,"choice_finalists":finalists,
                    "rule_families":fam,"rule_admissible":eligible,"rule_coverage_ties":coverage_ties,"coverage_margin_sensitivity":margins_rows,
-                   "row_permutation_checks":permutation_rows,"numeric_metric_bounds":bounds,"direct_checks":directs,"direct_check_summary":direct_summary,"finite_nondominated_representatives":nd,"full_rpm_executed":False,
+                   "row_permutation_checks":permutation_rows,"numeric_metric_bounds":bounds,"direct_checks":directs,"direct_check_summary":direct_summary,"finite_nondominated_representatives":nd,"rpm_global_dominance_challenge":rpm,"full_rpm_executed":False,
                    "Q_reference_primary":qbase,"Q_scenarios":qrows,"Q_policy_map":qmap,"Q_canonical":qcanon,
                    "Q_unique_choice_under_nominal_ceiling":qcomp[0],"Q_finalists_under_nominal_ceiling":qcomp[3],
                    "settings":{k:v[k] for k in v if k not in ("reference_selected_ids","direct_target_ids")}}}

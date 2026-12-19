@@ -81,6 +81,51 @@ class TestPB13(unittest.TestCase):
         self.assertEqual(a,['forced_selected_all','forced_rejected_all','forced_policy_switch','other_nonfixed','unresolved'])
         rows=[dict(id=k,feasible=True,upper_coverage_pct=60,nominal_loss_pct=.05) for k in ['a','b']]
         self.assertIsNone(rule_pick(rows,.1,0)[0])
+    def test_rpm_global_dominance_against_complete_enumeration(self):
+        from ita_pb_rpm import challenge,vertices
+        tested=0
+        for seed in range(10):
+            f,cfg=fixture(seed);m=Model(f,cfg); P=all_feasible(m,[])
+            for delta in (0.,.1,.25,.5,1.):
+                V=vertices(m,delta); val=P@V.T
+                for i,x in enumerate(P):
+                    gains=val-val[i]
+                    exact=bool(np.any((gains.min(axis=1)>=-1e-10)&(gains.max(axis=1)>EPS)))
+                    r=challenge(m,x,V,EPS,GUARD)
+                    self.assertEqual(r['status'],'dominance_witness' if exact else 'no_epsilon_dominator_certified',
+                                     (seed,delta,i,r))
+                    if exact:
+                        witness=np.array([k=='1' for k in r['witness_bits']])
+                        self.assertTrue(portfolio_feasible(m,witness,[]))
+                        self.assertTrue(np.all(V@(witness.astype(int)-x.astype(int))>=-GUARD/8))
+                    tested+=1
+        print(f'RPM exact exhaustive portfolio challenges: {tested}')
+    def test_rpm_unverified_not_certified(self):
+        from ita_pb_rpm import challenge,vertices
+        f,cfg=fixture(0);m=Model(f,cfg);x=m.solve();m.max_solves=len(m.logs)
+        self.assertEqual(challenge(m,x,vertices(m,.25),EPS,GUARD)['status'],'unresolved')
+    def test_rpm_conditional_slice_complete(self):
+        from ita_pb_rpm import select_slice, slice_assignments, nondominated_slice, vertices, exact_slice
+        f,cfg=fixture(0);m=Model(f,cfg);a=m.solve()
+        target=list(m.ids)
+        idx=select_slice(m,a,target,6)
+        self.assertEqual(len(idx),6)
+        P,fixed,keep=slice_assignments(m,a,idx)
+        F=all_feasible(m,[])
+        self.assertEqual({tuple(x) for x in P},{tuple(x[idx]) for x in F})
+        for d in (0.,.1,.25,.5,1.):
+            V=vertices(m,d)[:,idx]; val=P@V.T
+            expected=np.array([not np.any(((val-y).min(1)>=-1e-10)&((val-y).max(1)>EPS)) for y in val])
+            inn,out=nondominated_slice(P,V,EPS,GUARD)
+            self.assertTrue(np.array_equal(inn,expected) and np.array_equal(out,expected))
+        S=[dict(id='L0',kind='none',q=0.,category=None,**{'lambda':0.}),dict(id='L1',kind='ratio',q=.5,category=None,**{'lambda':.2})]
+        C=m.col('c1')
+        r=exact_slice(m,a,target,6,[0.,.25,1.],EPS,GUARD,S,C,C>=7,m.f['cat'].to_numpy())
+        self.assertEqual(r['status'],'conditional_enumeration_complete')
+        self.assertTrue(all(z['rpm_numerical_set_agreement'] for z in r['aggregate']))
+        pm=Model(f.sample(frac=1,random_state=42),cfg); pa=np.isin(pm.ids,m.ids[a])
+        pidx=select_slice(pm,pa,target,6)
+        self.assertEqual(list(m.ids[idx]),list(pm.ids[pidx]))
     def test_native_integration_cache_and_legacy(self):
         f,cfg=fixture(0);m=Model(f,cfg);r=m.solve()
         scs=[dict(id='L0',kind='none',q=0.,category=None,**{'lambda':0.}),dict(id='L1',kind='ratio',q=.5,category=None,**{'lambda':.2})]
@@ -89,7 +134,7 @@ class TestPB13(unittest.TestCase):
         self.assertNotIn('v13',old['details'])
         p=copy.deepcopy(legacy);p['v13_validation']=dict(reference_selected_ids=m.ids[r].tolist(),reference_nominal_value=float(m.s@r),
           numeric_epsilon=EPS,bound_guard=GUARD,absolute_epsilons=[.01,.5],relative_epsilons=[1e-6],max_batch_rounds=16,
-          lex_block_bits=4,loss_ceiling_pct=10.,coverage_margins_pp=[0.,.1],q_sensitivity=True,direct_target_ids=['p1','p2'],direct_sample_per_policy=2)
+          lex_block_bits=4,loss_ceiling_pct=10.,coverage_margins_pp=[0.,.1],q_sensitivity=True,direct_target_ids=list(m.ids[:6]),direct_sample_per_policy=2,rpm_benchmark_deltas=[0.,.25,1.],rpm_exact_slice_size=6)
         conf=dict(common=cfg,methods={'PB':p},scope='scoped_components',scope_note='Synthetic only',excluded={k:'Not requested' for k in REGISTRY if k!='PB'})
         data={}
         def cache(k,r):
@@ -100,6 +145,9 @@ class TestPB13(unittest.TestCase):
         self.assertEqual(len(t['ITA-PB scenario envelope counts']),12)
         self.assertEqual(len(t['ITA-PB Q sensitivity']),2)
         self.assertFalse(d['PB']['v13']['full_rpm_executed'])
+        self.assertEqual(len(t['ITA-PB RPM challenge summary']),3)
+        self.assertEqual(len(t['ITA-PB RPM conditional slice']),3)
+        self.assertTrue((t['ITA-PB RPM challenge summary']['unresolved']==0).all())
         # Method cache removed: replay every substage, preserving solver ordering.
         del data['PB'];t2,d2=execute(f,conf,cache)
         self.assertEqual(d,d2);self.assertTrue(t['ITA solver register'].equals(t2['ITA solver register']))
