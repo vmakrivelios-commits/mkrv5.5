@@ -123,22 +123,17 @@ def verified(root,state):
             key=names[name]
             path='03_execution/'+key+'.json'
             require(state['tables'][key]['path']==path and path in registered and path[:-4]+'csv' in registered,'Unregistered evidence')
+        if 'v13_validation' in a['params']['methods'].get('PB',{}):
+            for name in ('ITA-PB canonical scenario outcomes','ITA-PB scenario envelope counts','ITA-PB family envelope counts',
+                         'ITA-PB coverage margin rule','ITA-PB Q sensitivity','ITA-PB numerical envelope metric bounds',
+                         'ITA-PB direct check summary','ITA-PB row permutation checks'):
+                require(name in names,'Missing PB13 evidence '+name)
+                key=names[name]; path='03_execution/'+key+'.json'
+                require(state['tables'][key]['path']==path and path in registered and path[:-4]+'csv' in registered,'Unregistered PB13 evidence')
         receipt=table_read(root,state,names['ITA execution receipt'])
         rows=receipt['data']
         require(len(rows)==len(methods) and {r[0] for r in rows}==methods and all(r[-1]=='reconciled' for r in rows),'Incomplete receipt')
         require('03_execution/'+a['id']+'_ita_diagnostics.json' in registered and '03_execution/native_tables.zip' in registered,'Missing ITA archive or diagnostics')
-        if 'rounds' in a['params']['methods'].get('PB',{}):
-            pb=a['params']['methods']['PB']
-            required_pb=['ITA PB feasibility screen','ITA PB round summary','ITA PB scenario and equity results','ITA PB round decision matrix','ITA PB final-choice receipt','ITA PB scenario call outcomes']
-            if any(v['kind']=='abs' for v in pb['scenarios']):required_pb.append('ITA PB absolute quota necessary bounds')
-            if pb['alternative_optima']['project_ids']:required_pb.append('ITA PB forced-opposite checks')
-            if pb['stress_tests']:required_pb.append('ITA PB explicit sensitivity')
-            for name in required_pb:
-                require(name in names,'Missing RC5 native PB evidence '+name)
-                key=names[name];path='03_execution/'+key+'.json'
-                require(state['tables'][key]['path']==path and path in registered and path[:-4]+'csv' in registered,'Unregistered RC5 evidence')
-            if a['figures']:require('03_execution/'+a['id']+'_pb_figures.zip' in registered,'Requested RC5 figure bundle missing')
-
     return state
 
 def state_read(root): return verified(root,load(root/'run_state.json'))
@@ -214,7 +209,7 @@ METHODS={
  'regularised':{'y':'','x_vars':[],'method':'Ridge','alpha':1.,'l1_ratio':.5}}
 from ita_advanced import REGISTRY as ITA_REGISTRY
 METHODS['ita_advanced']={'common':{},'methods':{},'scope':'scoped_components','excluded':{},'scope_note':''}
-NOTES={'ita_advanced':'Use documented explicit inputs and method register; all omissions require human approval. Full protocol remains blocked in this candidate. See ITA_V64_GUIDE.md and ITA_RC5_GUIDE.md for optional round-specific PB.','ols':'Continuous outcome; HC0–HC3 or classical covariance; confirm identification and dependence.','monte_carlo_ols':'100–20,000 draws, confidence .80–.999, seed 0–2^32−1. Wild/residual/parametric bootstrap; confirm independent observations and valid OLS.','prediction':'Random-fold CV only; do not use for temporal/grouped observations without a suitable design; justify no leakage.','arima':'Regular, ordered time series; confirm equally spaced and unique time keys.','pca':'Native median imputation and standardisation; explicitly approve.','funding_scenario':'Conditional simulation, not a fitted prediction or causal effect.','greece_map':'Use valid NUTS codes or recognised NUTS2 aliases; preserve boundary vintage.','panel':'Requires linearmodels and verified entity/time keys.','correlation':'Pearson/Spearman/Kendall, not causation.','portfolio_mc':'Greedy stochastic benefit/cost selection; not exact ITA/GAMS optimisation.','iv_2sls':'Instrument relevance and exclusion restrictions require independent identification review.','did':'Binary treatment/post; parallel trends, no anticipation and no differential shocks require separate review.','clustering':'Native median imputation and selected scaling; report stability and limits.','regularised':'Native deterministic random holdout; not temporal/group-aware validation.'}
+NOTES={'ita_advanced':'Use documented explicit inputs and method register; all omissions require human approval. Full protocol remains blocked in this candidate. See ITA_V64_GUIDE.md.','ols':'Continuous outcome; HC0–HC3 or classical covariance; confirm identification and dependence.','monte_carlo_ols':'100–20,000 draws, confidence .80–.999, seed 0–2^32−1. Wild/residual/parametric bootstrap; confirm independent observations and valid OLS.','prediction':'Random-fold CV only; do not use for temporal/grouped observations without a suitable design; justify no leakage.','arima':'Regular, ordered time series; confirm equally spaced and unique time keys.','pca':'Native median imputation and standardisation; explicitly approve.','funding_scenario':'Conditional simulation, not a fitted prediction or causal effect.','greece_map':'Use valid NUTS codes or recognised NUTS2 aliases; preserve boundary vintage.','panel':'Requires linearmodels and verified entity/time keys.','correlation':'Pearson/Spearman/Kendall, not causation.','portfolio_mc':'Greedy stochastic benefit/cost selection; not exact ITA/GAMS optimisation.','iv_2sls':'Instrument relevance and exclusion restrictions require independent identification review.','did':'Binary treatment/post; parallel trends, no anticipation and no differential shocks require separate review.','clustering':'Native median imputation and selected scaling; report stability and limits.','regularised':'Native deterministic random holdout; not temporal/group-aware validation.'}
 def schema(): return {'gates':dict(enumerate(GATES)),'ita_registry':ITA_REGISTRY,'profiles':['generic','ita_scoped','ita_full'],'methods':{n:{'parameters':p,'note':NOTES.get(n,'Explicit mappings and suitable assumptions required.')} for n,p in METHODS.items()},'approval':'Local human UI/CLI must approve; MCP cannot approve.','source_selection':'Each plan may specify source: active or an exact audited, cleaned source name.','multiplicity':'Runner adjusts the joint OLS slope family only (when chosen); other method families require separate documented review.','unsupported':'Other native methods remain in original modules; use their native exports. No fallback estimation.'}
 
 def cols(frame,names,numeric=True):
@@ -234,12 +229,6 @@ def execute_method(f,method,p,figures,cache=None):
     if method=='ita_advanced':
         from ita_advanced import execute
         tables,diag=execute(f,p,cache=cache); extra['ita_diagnostics.json']=jb(diag); comments=['SCOPED COMPONENTS ONLY. Not the complete 22-method research protocol. See coverage register, excluded methods and diagnostic JSON.']
-        if diag.get('PB',{}).get('rc5_adaptive'):
-            comments.append('RC5 round-specific PB candidate; genuinely reoptimised nested surviving families with optional verified representative fixation. Not an all-optima certificate.')
-            if figures:
-                from ita_pb_publication import figures as pb_figures
-                extra.update(pb_figures(tables))
-
     elif method=='descriptive': tables={'Descriptive statistics':descriptive_statistics(f,p['columns'])}
     elif method=='correlation':
         require(p['method'] in ['pearson','spearman','kendall'] and len(p['columns'])>=2,'Invalid correlation specification'); a,b=correlation_matrix(f,p['columns'],p['method']); tables={'Correlation':a.reset_index(),'Correlation p-values':b.reset_index()}
@@ -422,16 +411,7 @@ def advance(root):
                 require(sum(t.size for t in all_tables.values())<=2_000_000,'Publication table cell cap exceeded; split the plan into smaller runs'); add_file(root,s,base+'/output_guide.md',output_guide_markdown(build_output_guide(all_tables)).encode()); add_file(root,s,base+'/native_tables.zip',publication_pack(all_tables,question=s['question']),'native_publication')
                 s['execution_sha256']=digest(jb({k:s['tables'][k] for k in sorted(s['tables'])}))
             elif gate==4:
-                checked=manuscript_check(root,s,c)
-                # Approved RC5 native figure references only. Existing non-ITA paths unchanged.
-                plan=config_at(root,3)
-                rc5=any(a['method']=='ita_advanced' and 'rounds' in a['params']['methods'].get('PB',{}) for a in plan['analyses'])
-                if rc5:
-                    from ita_pb_publication import manuscript_docx
-                    imgs={Path(a['path']).name:(root/a['path']).read_bytes() for a in s['artifacts'] if a['kind']=='native_figure' and a['path'].startswith('03_execution/') and a['path'].endswith('.png')}
-                    word=manuscript_docx(c['markdown'],imgs)
-                else:word=docx_bytes(c['markdown'])
-                add_file(root,s,base+'/manuscript.md',c['markdown'].encode()); add_file(root,s,base+'/manuscript.docx',word); add_file(root,s,base+'/claim_register.json',jb(checked)); add_file(root,s,base+'/rq_hypothesis_register.json',jb({'rq_answers':c['rq_answers'],'hypotheses':c['hypothesis_assessments'],'originality_note':c['originality_note']})); s['manuscript_path']=base+'/manuscript.md'; s['manuscript_config']=base+'/manuscript_config.json'; add_file(root,s,s['manuscript_config'],jb(c),'private_manuscript_config')
+                checked=manuscript_check(root,s,c); add_file(root,s,base+'/manuscript.md',c['markdown'].encode()); add_file(root,s,base+'/manuscript.docx',docx_bytes(c['markdown'])); add_file(root,s,base+'/claim_register.json',jb(checked)); add_file(root,s,base+'/rq_hypothesis_register.json',jb({'rq_answers':c['rq_answers'],'hypotheses':c['hypothesis_assessments'],'originality_note':c['originality_note']})); s['manuscript_path']=base+'/manuscript.md'; s['manuscript_config']=base+'/manuscript_config.json'; add_file(root,s,s['manuscript_config'],jb(c),'private_manuscript_config')
             elif gate==5:
                 obj(c,['review_scope'],['review_scope']); require(nonempty(c['review_scope']),'Approve scope of structural editorial review'); review=peer_review((root/s['manuscript_path']).read_text(),tables_all(root,s)); add_file(root,s,base+'/editorial_review.csv',review.to_csv(index=False).encode()); add_file(root,s,base+'/editorial_review.json',review.to_json(orient='records').encode()); s['review_path']=base+'/editorial_review.json'; s['review_count']=len(review)
             elif gate==6:
@@ -463,6 +443,19 @@ def native_code_zip():
 def selected_package(root,s,paths):
     # Selection is explicit, not an automated confidentiality guarantee.
     allowed={x['path']:x for x in s['artifacts'] if x['kind'] not in ('private_data','private_document_index','private_manuscript_config','approved_configuration','selected_candidate','ita_progress') and not x['path'].startswith(('00_preflight/','01_data/','02_design/')) and (not x['path'].startswith(('04_manuscript','05_review','06_release')) or f'_r{s["revision"]}/' in x['path'])}
+    # PB13 diagnostics contain actual project IDs and complete witness
+    # portfolios. Never make these release-selectable by default.
+    if s.get('profile')=='ita_scoped' and s.get('next_gate',0)>=4:
+        plan=config_at(root,3)
+        if any('v13_validation' in a['params'].get('methods',{}).get('PB',{}) for a in plan['analyses'] if a['method']=='ita_advanced'):
+            sensitive_names={'ITA project selections and diagnostics','ITA descriptive method consensus'}
+            private_paths=set()
+            for v in s['tables'].values():
+                if v['name'] in sensitive_names:
+                    private_paths.update((v['path'],v['path'][:-4]+'csv'))
+            for path in list(allowed):
+                if path in private_paths or path.endswith(('_ita_diagnostics.json','_interpretation.json','/native_tables.zip','/publisher_evidence.zip','/output_guide.md')):
+                    allowed.pop(path)
     require(set(paths)<=set(allowed),'Selection contains private or unknown artifact; never share raw source files here')
     b=io.BytesIO()
     with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:

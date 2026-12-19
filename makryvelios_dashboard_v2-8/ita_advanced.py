@@ -160,7 +160,7 @@ def crossed(m,p,mode):
         rounds.append({'round':r,'scenarios':int(Tr*len(W)),'green':int((pi==1).sum()),'red':int((pi==0).sum()),'gray':int(((pi>0)&(pi<1)).sum()),'changed_labels':None if prev is None else int((prev!=np.where(pi==1,1,np.where(pi==0,0,-1))).sum())});prev=np.where(pi==1,1,np.where(pi==0,0,-1))
     return X[0,0],{'rounds':rounds,'project_details':details,'first_probability':first.tolist(),'error_distribution':dist,'split_half_variance_shares':split,'certification':'Provisional sample unanimity with freezing' if freeze else 'Provisional sample frequencies, no freezing or iid guarantee across crossed cells'}
 
-def run_one(m,key,p):
+def run_one(m,key,p,subcache=None):
     need(key in REGISTRY and REGISTRY[key][1]!='blocked',REGISTRY.get(key,('','','Unknown method'))[2]); need(isinstance(p,dict),'Method parameters must be object'); before=len(m.logs); d={}; x=None
     if key=='V3' and 'budget_rounds' in p:
         need(set(p)=={'budget_rounds','seed','draws'},'Invalid sampled budget settings')
@@ -216,9 +216,9 @@ def run_one(m,key,p):
         if key=='S6':x=m.greedy(np.array(d['first_probability']),secondary=m.s)
     elif key=='S7':
         need(set(p)=={'gamma','deviation_column'},'Explicit robust uncertainty budget and deviations required'); n=m.n; dev=m.col(p['deviation_column'],0); gam=num(p['gamma'],'gamma',0,n); R=hstack([diags(dev),csr_matrix(-np.ones((n,1))),-eye(n)]); z=m.optimize(np.r_[m.s,-gam,-np.ones(n)],aux=n+1,extra=[(R,-np.inf,0)]); x=z[:n].astype(bool)
-    elif key=='PB' and 'rounds' in p:
-        from ita_pb_rc5 import adaptive
-        x,d=adaptive(m,p)
+    elif key=='PB' and 'v13_validation' in p:
+        from ita_pb_v13 import run
+        x,d=run(m,p,cache=subcache)
     elif key=='PB':
         need(set(p)-{'check_all_optima'}=={'need_column','need_threshold','category_column','scenarios','families','final'},'Explicit policy family required'); C=m.col(p['need_column']); mask=C>=num(p['need_threshold'],'need threshold'); X={}; summary=[]
         for sc in p['scenarios']:
@@ -371,12 +371,22 @@ def execute(f,p,cache=None):
     for k,v in methods.items():
         result=cache(k,None) if cache else None
         if result is None:
-            result=json_safe(run_one(m,k,v))
+            result=json_safe(run_one(m,k,v,subcache=cache))
             if cache:cache(k,result)
         else:
             need(result['method']==k and len(result['selected'])==m.n and np.isin(result['selected'],[0,1]).all(),'Cached method mismatch');m.logs.extend(result['solver_log'])
         results[k]=result
     need(set(results)==set(methods),'Incomplete requested scope'); tables,diag=comparison(m,results); tables['ITA excluded methods']=pd.DataFrame([{'method':k,'reason':v} for k,v in p['excluded'].items()]);
+    if 'PB' in results and 'v13' in results['PB']['details']:
+        d=results['PB']['details']; v=d['v13']
+        tables['ITA-PB canonical scenario outcomes']=pd.DataFrame(d['scenarios'])
+        tables['ITA-PB scenario envelope counts']=pd.DataFrame(v['scenario_certificate_summaries'])
+        tables['ITA-PB family envelope counts']=pd.DataFrame(v['family_certificates'])
+        tables['ITA-PB coverage margin rule']=pd.DataFrame([{**r,'finalist_ids':';'.join(r['finalist_ids'])} for r in v['coverage_margin_sensitivity']])
+        tables['ITA-PB Q sensitivity']=pd.DataFrame(v['Q_scenarios'])
+        tables['ITA-PB numerical envelope metric bounds']=pd.DataFrame(v['numeric_metric_bounds'])
+        tables['ITA-PB direct check summary']=pd.DataFrame(v['direct_check_summary'])
+        tables['ITA-PB row permutation checks']=pd.DataFrame(v['row_permutation_checks'])
     baseline={'H':'S8','V5':'S10','V7':'S5',**{k:'S1' for k in ['PB','V1','V2','V3','V4','V6','V8','V9','V10']}}; rows=[]
     for k,b in baseline.items():
         if k not in results or b not in results:continue
@@ -386,7 +396,4 @@ def execute(f,p,cache=None):
     X=np.array([v['selected'] for v in results.values()],bool);tables['ITA descriptive method consensus']=pd.DataFrame({'project_id':m.ids,'methods_selected':X.sum(0),'methods_compared':len(X),'unanimously_selected':X.all(0),'unanimously_rejected':(~X).all(0)})
     ext.verify(m,results,tables,methods)
     tables['ITA execution receipt']=pd.DataFrame([dict(method=k,rows=m.n,selected=int(sum(r['selected'])),pairs=len(tables['ITA pairwise comparison']),solves=len(r['solver_log']),status='reconciled') for k,r in results.items()])
-    if 'PB' in results and results['PB']['details'].get('rc5_adaptive'):
-        from ita_pb_rc5 import tables_from_details
-        tables.update(tables_from_details(m,results['PB']['details']))
     return tables,diag
