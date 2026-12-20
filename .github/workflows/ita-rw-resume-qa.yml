@@ -1,0 +1,33 @@
+name: ITA-RW RC4 Resume Candidate QA
+on:
+  push:
+    branches:
+      - ita-rw-rc4-resume1-test
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-qa:
+    if: github.ref == 'refs/heads/ita-rw-rc4-resume1-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: makryvelios_dashboard_v2-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install workbench dependencies
+        run: python -m pip install -r requirements.txt -r requirements-qa.txt
+      - name: Record environment
+        run: python -c "import research_pipeline as rp; print(rp.env()); print(rp.code_fingerprint())"
+      - name: Verify native solver journal
+        run: python tests/test_rw_resume_unit.py
+      - name: Verify pipeline resume and explicit migration
+        run: python tests/test_rw_resume_pipeline.py
+      - name: RC4 and pipeline regression
+        run: python -m pytest -q tests/test_rc4.py tests/test_research_pipeline.py tests/test_rc2_blank_workspace.py
+      - name: Streamlit module smoke test
+        run: python tests/app_smoke.py
