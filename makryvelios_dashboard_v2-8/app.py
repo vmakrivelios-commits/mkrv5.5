@@ -4,6 +4,13 @@ Run locally:  streamlit run app.py
 """
 from __future__ import annotations
 
+# Separate deployment: fail closed before importing research modules.
+import streamlit as st
+from private_access import require_access
+
+st.set_page_config(page_title="Makryvelios Research Analytics", page_icon="🇬🇷", layout="wide", initial_sidebar_state="expanded")
+require_access(st)
+
 import io
 import json
 import re
@@ -16,7 +23,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.express as px
-import streamlit as st
 from scipy.optimize import linprog
 
 from analytics_core import (
@@ -73,7 +79,6 @@ from workbench_navigation import HOME, PIPELINE, observe as observe_navigation, 
 BASE = Path(__file__).resolve().parent
 DATA = BASE / "data"
 
-st.set_page_config(page_title="Makryvelios Research Analytics", page_icon="🇬🇷", layout="wide", initial_sidebar_state="expanded")
 px.defaults.template = "plotly_dark"
 px.defaults.color_discrete_sequence = ["#20D5E6", "#D9A441", "#A57CFF", "#FF6B8A", "#54D68B", "#77A8FF"]
 st.markdown("""
