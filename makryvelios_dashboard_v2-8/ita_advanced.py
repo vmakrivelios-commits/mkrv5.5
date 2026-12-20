@@ -50,7 +50,8 @@ def weights(v,k):
     a=arr(v,(k,),'weights',0,1); need(abs(a.sum()-1)<1e-8,'Weights must sum to 1; no silent normalisation'); return a
 
 class Model:
-    def __init__(self,f,config):
+    def __init__(self,f,config,solve_step=None):
+        self.solve_step=solve_step
         required={'id','call','beneficiary','cost','criteria','eligible','weights','budgets','caps','score_floor','time_limit','max_solves','evidence_mode','approval_note'}
         need(set(config)==required,'Common mapping must contain exactly: '+', '.join(sorted(required)))
         self.cfg=config; self.mode=config['evidence_mode']; need(self.mode in ('reconstructed','observed','assumption_based','synthetic_fixture'),'Declare evidence mode'); need(isinstance(config['approval_note'],str) and config['approval_note'].strip(),'Document scope, eligibility, caps, weight provenance and unresolved issues')
@@ -80,6 +81,19 @@ class Model:
         for r,l,h in extra:
             r=csr_matrix(r); rows.append(r); lows.append(np.broadcast_to(l,(r.shape[0],))); highs.append(np.broadcast_to(h,(r.shape[0],)))
         M=vstack(rows).tocsr(); L=np.concatenate(lows); U=np.concatenate(highs)
+        if self.solve_step is not None:
+            from ita_resume import problem_signature, verify_optimum
+            need(not allow_infeasible, 'Infeasible alternative-optima checks not supported by sliced execution')
+            signature=problem_signature(c,M,L,U,lb,ub,ints,self.time)
+            def compute():
+                r=milp(-c,integrality=ints,bounds=Bounds(lb,ub),constraints=LinearConstraint(M,L,U),options={'mip_rel_gap':0.,'time_limit':self.time})
+                gap=getattr(r,'mip_gap',None); dual=getattr(r,'mip_dual_bound',None)
+                return r.x, {'status':int(r.status),'gap':None if gap is None else float(gap),'dual_bound':None if dual is None else float(-dual),'objective':None if r.fun is None else float(-r.fun),'message':str(r.message)}
+            def verify(raw,rec):
+                return verify_optimum(raw,rec,c,M,L,U,lb,ub,ints)
+            x,rec=self.solve_step(signature,compute,verify)
+            self.logs.append({'solve':len(self.logs)+1,**rec})
+            return x
         res=milp(-c,integrality=ints,bounds=Bounds(lb,ub),constraints=LinearConstraint(M,L,U),options={'mip_rel_gap':0.,'time_limit':self.time})
         gap=getattr(res,'mip_gap',None); rec={'solve':len(self.logs)+1,'status':int(res.status),'gap':None if gap is None else float(gap),'dual_bound':None if getattr(res,'mip_dual_bound',None) is None else float(-res.mip_dual_bound),'objective':None if res.fun is None else float(-res.fun),'message':str(res.message)}; self.logs.append(rec)
         if res.status==2 and allow_infeasible:return None
@@ -192,7 +206,7 @@ def run_one(m,key,p):
         if p:
             R=p['permutation_repeats'];seed=p['seed'];tol=num(p['objective_tolerance'],'objective tolerance',1e-12);need(type(R) is int and R>=2 and type(seed) is int and 0<=seed<2**32 and R-1<=m.max_solves-len(m.logs),'Permutation verification exceeds approved resource budget');rng=np.random.default_rng(seed); X=[x];obj=[float(m.s@x)]
             for _ in range(R-1):
-                order=rng.permutation(m.n);z=Model(m.f.iloc[order],m.cfg);y=z.solve();v=np.zeros(m.n,bool);v[order]=y;X.append(v);obj.append(float(m.s@v));m.logs.append({**z.logs[-1],'solve':len(m.logs)+1})
+                order=rng.permutation(m.n);z=Model(m.f.iloc[order],m.cfg,solve_step=m.solve_step);y=z.solve();v=np.zeros(m.n,bool);v[order]=y;X.append(v);obj.append(float(m.s@v));m.logs.append({**z.logs[-1],'solve':len(m.logs)+1})
             spread=max(obj)-min(obj);need(spread<=tol,'Independent permutation objectives disagree beyond approved tolerance; no verified S1 result');disputed=(np.stack(X)!=x).any(0);d={'permutation_repeats':R,'objective_spread':spread,'objective_tolerance':tol,'decision_noise_projects':int(disputed.sum()),'project_details':{'permutation_disputed':disputed.tolist()},'certification':'Objective repeat agreement; does not certify unique portfolio or all-optima stability'}
             if 'alternative_optima_project_ids' in p:
                 targets=p['alternative_optima_project_ids']; targets=m.ids[disputed].tolist() if targets=='disputed' else m.ids.tolist() if targets=='all' else targets
@@ -360,7 +374,7 @@ def json_safe(v):
     if isinstance(v,np.generic):return v.item()
     return v
 
-def execute(f,p,cache=None):
+def execute(f,p,cache=None,journal=None):
     need(set(p)=={'common','methods','scope','excluded','scope_note'},'ITA parameter keys invalid'); need(p['scope']=='scoped_components','Full 22-method scientific protocol not certified in this build. Use scoped_components with explicit omissions, or stop.'); need(isinstance(p['scope_note'],str) and p['scope_note'].strip(),'Explicit scope note required'); methods=p['methods']; need(isinstance(methods,dict) and methods and set(methods)<=set(REGISTRY),'Specify distinct registered methods'); need(isinstance(p['excluded'],dict) and set(p['excluded'])==set(REGISTRY)-set(methods) and all(isinstance(v,str) and v.strip() for v in p['excluded'].values()),'Every omitted method must be explicitly justified'); need(all(REGISTRY[k][1]!='blocked' for k in methods),'Requested method not implemented; no silent omission')
     m=Model(f,p['common']); results={}
     if p['common']['id']=='Γραμμή αρχείου αιτήσεων':
@@ -368,6 +382,7 @@ def execute(f,p,cache=None):
     for k,v in methods.items():
         result=cache(k,None) if cache else None
         if result is None:
+            m.solve_step=journal.method(k) if journal else None
             result=json_safe(run_one(m,k,v))
             if cache:cache(k,result)
         else:

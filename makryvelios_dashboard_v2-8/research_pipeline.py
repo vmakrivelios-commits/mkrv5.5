@@ -14,6 +14,7 @@ from workbench_v6 import audit_all, clean, frame_hash, loan_forecast, recommend
 from research_platform import validation, peer_review, publication_pack, funding_simulation, scenario_figures
 from research_chair import extract_pdf_collection, docx_bytes
 from output_guidance import build_output_guide, output_guide_markdown
+from ita_resume import SolveJournal, SlicePaused, supported_plan
 
 ROOT=Path(__file__).resolve().parent
 SCHEMA='mkrv-native-pipeline-1'
@@ -102,10 +103,10 @@ def check_sequence(state):
     if pending is not None:
         require(expected<=6 and pending['gate']==expected and pending['approval_id'] not in used and digest(jb(pending['config']))==pending['config_sha256'],'Inconsistent pending gate')
 
-def verified(root,state):
+def verified(root,state,expected_code=None):
     check_sequence(state)
     require(state['schema']==SCHEMA,'Unsupported checkpoint schema')
-    require(state['code_sha256']==code_fingerprint(),'Application code changed; use the pinned build or create a new run')
+    require(state['code_sha256']==(code_fingerprint() if expected_code is None else expected_code),'Application code changed; use the pinned build or create a new run')
     require(state['environment']==env(),'Runtime dependency versions changed; resume with the recorded environment or start a new run')
     for f in state['inputs']+state['artifacts']:
         p=PurePosixPath(f['path']); require(not p.is_absolute() and '..' not in p.parts,'Unsafe manifest path')
@@ -212,7 +213,7 @@ def cols(frame,names,numeric=True):
 def integer(x,lo,hi): return type(x) is int and lo<=x<=hi
 def number(x,lo,hi): return type(x) in (int,float) and math.isfinite(x) and lo<=x<=hi
 
-def execute_method(f,method,p,figures,cache=None):
+def execute_method(f,method,p,figures,cache=None,journal=None):
     require(method in METHODS,'Method not supported by runner; use native module'); obj(p,METHODS[method],METHODS[method]); extra={}; comments=[]; tables={}
     if method in ('descriptive','correlation','normality','pca','clustering'):
         cols(f,p['columns']); require(len(p['columns'])<=100,'Max 100 columns per pipeline method')
@@ -221,7 +222,7 @@ def execute_method(f,method,p,figures,cache=None):
     if 'seed' in p: require(integer(p['seed'],0,2**32-1),'Invalid seed')
     if method=='ita_advanced':
         from ita_advanced import execute
-        tables,diag=execute(f,p,cache=cache); extra['ita_diagnostics.json']=jb(diag); comments=['SCOPED COMPONENTS ONLY. Not the complete 22-method research protocol. See coverage register, excluded methods and diagnostic JSON.']
+        tables,diag=execute(f,p,cache=cache,journal=journal); extra['ita_diagnostics.json']=jb(diag); comments=['SCOPED COMPONENTS ONLY. Not the complete 22-method research protocol. See coverage register, excluded methods and diagnostic JSON.']
     elif method=='descriptive': tables={'Descriptive statistics':descriptive_statistics(f,p['columns'])}
     elif method=='correlation':
         require(p['method'] in ['pearson','spearman','kendall'] and len(p['columns'])>=2,'Invalid correlation specification'); a,b=correlation_matrix(f,p['columns'],p['method']); tables={'Correlation':a.reset_index(),'Correlation p-values':b.reset_index()}
@@ -366,6 +367,9 @@ def approve(root,gate,config,reviewer):
     root=Path(root); require(nonempty(reviewer) and len(reviewer)<=200,'Identify approving reviewer'); require(isinstance(config,dict) and len(jb(config))<=4*1024*1024,'Invalid or oversized config')
     with lock(root):
         s=state_read(root); require(gate==s['next_gate'] and 1<=gate<=6,'Gate out of order'); require(s['pending'] is None,'A decision is already pending; revoke before replacing')
+        if gate==3 and any(x['path']=='migration/rc4_original_state.json' for x in s['artifacts']):
+            prior=load(root/'migration/rc4_original_state.json')['pending']
+            require(digest(jb(config))==prior['config_sha256'],'Migration requires the exact original Gate 3 configuration; use a new independent run for changes')
         # Never accept a changed execution plan without a new recorded approval.
         s['pending']={'gate':gate,'config':config,'config_sha256':digest(jb(config)),'reviewer':reviewer,'approved_utc':now(),'approval_id':uuid.uuid4().hex}; s['status']='approved_not_executed'; state_write(root,s); return s
 
@@ -374,10 +378,15 @@ def revoke(root):
     with lock(root):
         s=state_read(root); require(s['pending'] is not None,'No pending approval'); s['history'].append({'status':'revoked','approval_id':s['pending']['approval_id'],'at':now()}); s['pending']=None; s['status']='awaiting_approval'; state_write(root,s); return s
 
-def advance(root):
+def advance(root,slice_size=None):
     root=Path(root)
     with lock(root):
         s=state_read(root); p=s['pending']; gate=s['next_gate']; require(p is not None and p['gate']==gate and digest(jb(p['config']))==p['config_sha256'],'Explicit approval required before execution'); c=p['config']; before=len(s['artifacts']); base=f'{gate:02d}_'+['preflight','data','design','execution','manuscript','review','release'][gate]+(f'_r{s["revision"]}' if gate>=4 else '')
+        sliced=gate==3 and s.get('profile')=='ita_scoped' and supported_plan(c)
+        require(slice_size is None or sliced,'Sliced execution only supported for the single scoped S1/S8/S9/H analysis')
+        if sliced:
+            slice_size=1 if slice_size is None else slice_size
+            require(type(slice_size) is int and slice_size in (1,5,10),'Choose a batch of 1, 5 or 10 new solves')
         try:
             if gate==1:
                 frames,f,changes,audits,act=prepare(root,s,c); add_file(root,s,base+'/cleaned_audits.json',jb(audits)); add_file(root,s,base+'/active_audit.json',jb(act)); add_file(root,s,base+'/cleaning_log.json',jb({n:json.loads(t.to_json(orient='records')) for n,t in changes.items()})); add_file(root,s,base+'/active.csv',f.to_csv(index=False).encode(),'private_data');
@@ -394,7 +403,7 @@ def advance(root):
             elif gate==3:
                 frames,f,_,_,_=prepare(root,s,config_at(root,1)); require(frame_hash(f)==s['active_sha256'],'Prepared frame changed'); d=config_at(root,2); rqs={r['id'] for r in d['research_questions']}; plan_check(c,rqs); ita_profile_check(s,c); all_tables={}; psets=[]
                 for a in c['analyses']:
-                    src=a.get('source','active'); require(src=='active' or src in frames,'Unknown analysis source'); analysis_frame=f if src=='active' else frames[src]; au=audit_all({'analysis':analysis_frame})['analysis']; require(au['rows'] and au['columns'] and not au['duplicate_headers'] and not any(x['infinite'] for x in au['fields']),'Selected analysis source failed mandatory audit'); t,extra,comments=execute_method(analysis_frame,a['method'],a['params'],a['figures'],cache=ita_cache(root,s,p,a,analysis_frame) if a['method']=='ita_advanced' else None); table_write(root,s,base,a['id'],t,a['rq_ids']); all_tables.update({a['id']+' '+n:x for n,x in t.items()}); add_file(root,s,base+'/'+a['id']+'_interpretation.json',jb({'method':a['method'],'parameters':a['params'],'comments':comments,'source':src,'source_sha256':frame_hash(analysis_frame),'assumptions':a['assumptions'],'reason':a['reason']}));
+                    src=a.get('source','active'); require(src=='active' or src in frames,'Unknown analysis source'); analysis_frame=f if src=='active' else frames[src]; au=audit_all({'analysis':analysis_frame})['analysis']; require(au['rows'] and au['columns'] and not au['duplicate_headers'] and not any(x['infinite'] for x in au['fields']),'Selected analysis source failed mandatory audit'); cache=ita_cache(root,s,p,a,analysis_frame) if a['method']=='ita_advanced' else None; journal=SolveJournal(cache,slice_size) if sliced else None; t,extra,comments=execute_method(analysis_frame,a['method'],a['params'],a['figures'],cache=cache,journal=journal); table_write(root,s,base,a['id'],t,a['rq_ids']); all_tables.update({a['id']+' '+n:x for n,x in t.items()}); add_file(root,s,base+'/'+a['id']+'_interpretation.json',jb({'method':a['method'],'parameters':a['params'],'comments':comments,'source':src,'source_sha256':frame_hash(analysis_frame),'assumptions':a['assumptions'],'reason':a['reason']}));
                     for n,b in extra.items(): add_file(root,s,base+'/'+a['id']+'_'+n,b,'native_figure')
                     if a['method']=='ols':
                         q=t['Coefficients']; psets.extend({'analysis_id':a['id'],'term':r.term,'p_value':float(r.p_value)} for r in q.itertuples() if r.term!='const' and pd.notna(r.p_value)); v=validation({},analysis_frame,a['params']['y'],a['params']['x_vars']); require(not (v['Validation register'].status=='blocked').any(),'OLS validation blocked: inspect specification'); table_write(root,s,base,a['id']+'_validation',v,a['rq_ids']); all_tables.update({a['id']+' validation '+n:x for n,x in v.items()})
@@ -415,6 +424,15 @@ def advance(root):
                 if paths: add_file(root,s,base+'/SELECTED_FOR_PUBLISHER.zip',selected_package(root,s,paths),'selected_candidate')
             # Approved settings are part of the auditable run. Revision-specific manuscript files retained.
             config_path=f'{gate:02d}_approved.json' if gate<4 else base+'/approved.json'; add_file(root,s,config_path,jb(c),'approved_configuration'); s['approvals'].append({k:v for k,v in p.items() if k!='config'}|{'config_path':config_path}); s['history'].append({'gate':gate,'at':now(),'status':'completed','approval_id':p['approval_id']}); s['next_gate']=gate+1; s['pending']=None; s['status']='candidate_complete' if gate==6 else 'awaiting_approval'; verified(root,s); state_write(root,s); return s
+        except SlicePaused:
+            # Progress is committed one verified solve at a time; no tables are
+            # published and no approval or gate is consumed on a normal pause.
+            for x in s['artifacts'][before:]:
+                if x['kind']!='ita_progress': (root/x['path']).unlink(missing_ok=True)
+            original=load(root/'run_state.json')
+            original['status']='paused'
+            original['history'].append({'gate':gate,'at':now(),'status':'paused','approval_id':p['approval_id']})
+            verified(root,original); state_write(root,original); return original
         except Exception as exc:
             # Uncommitted files are not evidence. State remains at the approved gate; revoke/revise configuration after failure.
             for x in s['artifacts'][before:]:
@@ -469,7 +487,7 @@ def checkpoint(root):
             z.writestr('PRIVATE_README.txt','PRIVATE research checkpoint. Contains source data, documents and result tables. Do not publish without permissions and disclosure review. Human review remains required. No credentials should be supplied in configuration. Original source code is the pinned workbench build, not generated statistical code.\n')
         return b.getvalue()
 
-def restore(root,raw):
+def restore(root,raw,*,migrate_rc4=False):
     """Restore only your own trusted private checkpoint; checksums detect corruption, not forgery."""
     root=Path(root); require(not root.exists() or not any(root.iterdir()),'Restore into empty directory'); require(len(raw)<=MAX_TOTAL*3,'Archive too large')
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -477,6 +495,24 @@ def restore(root,raw):
         root.mkdir(parents=True,exist_ok=True,mode=0o700)
         for n in wanted:
             p=PurePosixPath(n); require(not p.is_absolute() and '..' not in p.parts and '\\' not in n and len(p.parts)<=4,'Unsafe checkpoint path'); write_atomic(root/p,z.read(n))
+    if migrate_rc4:
+        # An explicit migration from the pinned RC4 build, never a generic
+        # version bypass. No prior computed Gate 3 outputs can be imported.
+        old_code='a0c4d15b23e70dc2276ffd1a13ec6a1a0074fc3247e4211c8bee983b4490d02c'
+        verified(root,s,expected_code=old_code)
+        require(s['application_version']=='6.4.0-rc4' and s['next_gate']==3
+                and s.get('profile')=='ita_scoped' and s['pending'] is not None
+                and supported_plan(s['pending']['config']) and not s['tables']
+                and not any(a['kind']=='ita_progress' or a['path'].startswith('03_') for a in s['artifacts']),
+                'Migration restricted to an approved, unexecuted scoped RW Gate 3 checkpoint without results')
+        original=jb(s)
+        pending=s['pending']
+        add_file(root,s,'migration/rc4_original_state.json',original,'private_migration')
+        s['history'].append({'status':'revoked','approval_id':pending['approval_id'],'at':now(),'reason':'New candidate code requires fresh human approval; exact prior configuration preserved'})
+        s['history'].append({'status':'migrated','at':now(),'from_code_sha256':old_code,'from_version':'6.4.0-rc4','to_code_sha256':code_fingerprint(),'archive_sha256':digest(raw)})
+        s['pending']=None; s['status']='awaiting_approval'
+        s['application_version']=(ROOT/'VERSION.txt').read_text().strip(); s['code_sha256']=code_fingerprint(); s['git_commit']=git_commit()
+        verified(root,s); state_write(root,s); return s
     return state_read(root)
 
 def status(root): return state_read(Path(root))
@@ -489,6 +525,8 @@ def main():
     for n in ('status','advance','revoke','checkpoint','restore','approve','revise','evidence'):
         a=sub.add_parser(n); a.add_argument('workspace')
         if n in ('checkpoint','restore'): a.add_argument('archive')
+        if n=='restore': a.add_argument('--migrate-rc4',action='store_true')
+        if n=='advance': a.add_argument('--slice-size',type=int,choices=[1,5,10])
         if n=='approve': a.add_argument('gate',type=int); a.add_argument('config'); a.add_argument('--reviewer',required=True)
         if n=='revise': a.add_argument('--reason',required=True); a.add_argument('--reviewer',required=True)
         if n=='evidence': a.add_argument('table_id'); a.add_argument('--offset',type=int,default=0); a.add_argument('--limit',type=int,default=100)
@@ -496,11 +534,11 @@ def main():
     if cmd=='schema': out=schema()
     elif cmd=='init': out=new_run(r,[(Path(f).name,Path(f).read_bytes()) for f in a.files],a.question,a.profile)
     elif cmd=='approve': out=approve(r,a.gate,load(Path(a.config)),a.reviewer)
-    elif cmd=='advance': out=advance(r)
+    elif cmd=='advance': out=advance(r,slice_size=a.slice_size)
     elif cmd=='revoke': out=revoke(r)
     elif cmd=='revise': out=revise(r,a.reason,a.reviewer)
     elif cmd=='checkpoint': Path(a.archive).write_bytes(checkpoint(r)); out={'archive':a.archive,'private':True}
-    elif cmd=='restore': out=restore(r,Path(a.archive).read_bytes())
+    elif cmd=='restore': out=restore(r,Path(a.archive).read_bytes(),migrate_rc4=a.migrate_rc4)
     elif cmd=='evidence': out=evidence(r,a.table_id,a.offset,a.limit)
     else: out=status(r)
     print(jb(out).decode())

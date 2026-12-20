@@ -11,6 +11,7 @@ def make_template(s,root):
     gate=s['next_gate']; cols=s.get('active_columns',[])
     if gate==1: return {'cleaning':{n:{} for n in s['sources']},'integration':{'mode':'separate','sources':s['sources'][:1],'reason':''},'missingness_policy':'','review_note':''}
     if gate==2: return {'research_questions':[{'id':'RQ1','group':'Descriptive','question':s['question'],'type':'descriptive'}],'hypotheses':[],'source_notes':[],'gap':'','literature_limitations':''}
+    if gate==3 and (root/'migration/rc4_original_state.json').is_file(): return rp.load(root/'migration/rc4_original_state.json')['pending']['config']
     if gate==3 and s.get('profile')=='ita_scoped': return {'analyses':[{'id':'ITA','method':'ita_advanced','params':rp.METHODS['ita_advanced'],'rq_ids':[r['id'] for r in rp.config_at(root,2)['research_questions']][:1],'reason':'','assumptions':'','figures':False}],'multiplicity':'not_applicable','scope_note':''}
     if gate==3: return {'analyses':[{'id':'A1','method':'descriptive','params':{'columns':[]},'rq_ids':[r['id'] for r in rp.config_at(root,2)['research_questions']][:1],'reason':'','assumptions':'','figures':False}],'multiplicity':'not_applicable','scope_note':''}
     if gate==4:
@@ -26,10 +27,11 @@ def pipeline_ui():
         st.info('Start a fresh independent research session here. Sidebar datasets are not implicitly reused; this runner has its own inputs and no previous analysis cache.')
         profile=st.selectbox('Research profile (cannot change within a run)',['generic','ita_scoped','ita_full'],format_func=lambda x:{'generic':'General research','ita_scoped':'ITA — explicitly scoped components (candidate)','ita_full':'ITA — full protocol (blocked in this candidate)'}[x]); q=st.text_area('Principal research objective',key='_v6_pipeline_objective'); files=st.file_uploader('Upload datasets and supporting PDF / DOCX',type=[x[1:] for x in sorted(rp.DATA_EXT|rp.DOC_EXT)],accept_multiple_files=True,key='_v6_pipeline_inputs')
         archive=st.file_uploader('Or restore your own trusted private checkpoint (same code and environment)',type=['zip'],key='_v6_pipeline_restore')
+        migrate=st.checkbox('Explicitly migrate an eligible original RC4 RW checkpoint (same recorded environment; requires new Gate 3 approval)',disabled=not archive,key='_v6_migrate_rc4')
         if st.button('Start / restore private research run',type='primary',disabled=not archive and (not files or not q.strip())):
             tmp=tempfile.TemporaryDirectory(prefix='mkrv_pipeline_'); root=Path(tmp.name)
             try:
-                if archive: rp.restore(root,archive.getvalue())
+                if archive: rp.restore(root,archive.getvalue(),migrate_rc4=migrate)
                 else: rp.new_run(root,[(f.name,f.getvalue()) for f in files],q,profile)
                 st.session_state['_v6_pipeline_temp']=tmp; st.rerun()
             except Exception as e: tmp.cleanup(); st.error(str(e))
@@ -51,7 +53,9 @@ def pipeline_ui():
                 data=rp.inspect_stage(root,k,0,30)
                 with st.expander(k): st.json(data,expanded=False)
             except ValueError: pass
-        if any(a['kind']=='ita_progress' for a in s['artifacts']): st.caption('Private completed method checkpoints: '+str(sum(a['kind']=='ita_progress' for a in s['artifacts']))+' (not final evidence until Gate 3 completes).')
+        methods=sum(a['kind']=='ita_progress' and '_solve_' not in a['path'] for a in s['artifacts'])
+        solves=sum(a['kind']=='ita_progress' and '_solve_' in a['path'] for a in s['artifacts'])
+        if methods or solves: st.caption(f'Private checkpoint totals (all approvals): {solves} verified solves; {methods} completed methods. Not final evidence until Gate 3 completes.')
         if s['tables']:
             t=st.selectbox('Native result table',list(s['tables']),format_func=lambda x:x+' — '+s['tables'][x]['name'],key='_v6_pipeline_table'); v=rp.evidence(root,t); st.dataframe(pd.DataFrame(v['rows'],columns=v['columns']),hide_index=True); st.caption(f"First {len(v['rows'])} of {v['total_rows']} rows. Complete JSON/CSV in checkpoint.")
         paths=[x['path'] for x in s['artifacts'] if x['path'].endswith(('.zip','.docx','.md','.csv','.json','.pdf','.png','.svg','.html','.parquet'))]
@@ -62,16 +66,33 @@ def pipeline_ui():
         if s['status']=='blocked': st.error(s['history'][-1].get('error','Gate blocked')); st.caption('Retry the unchanged approval to resume verified method checkpoints, or revoke and correct the configuration. No gate was advanced.')
         if s['pending']:
             st.info(f"Approved configuration · {s['pending']['reviewer']} · {s['pending']['approval_id'][:12]}"); st.json(s['pending']['config'],expanded=False)
+            sliced=gate==3 and s.get('profile')=='ita_scoped' and rp.supported_plan(s['pending']['config'])
+            if sliced:
+                size=st.selectbox('New solver calls per batch',[1,5,10],index=0,key='_v6_slice_size')
+                st.caption('Replays registered optima without solving again. One new solve can still consume the full approved time limit. Download the private archive after each batch; temporary server storage is not durable.')
+                if s['status']=='paused': st.info('Batch saved. Download the checkpoint before continuing.')
+            else: size=None
             a,b=st.columns(2)
-            if a.button('Execute approved stage',type='primary'):
-                try: rp.advance(root); st.session_state.pop('_v6_pipeline_archive',None); st.rerun()
-                except Exception as e: st.error(str(e))
+            if a.button('Execute next verified batch' if sliced else 'Execute approved stage',type='primary'):
+                st.session_state.pop('_v6_pipeline_archive',None)
+                try:
+                    rp.advance(root,slice_size=size)
+                    if sliced: st.session_state['_v6_pipeline_archive']=rp.checkpoint(root)
+                    st.rerun()
+                except Exception as e:
+                    st.error(str(e))
+                    if sliced:
+                        try:
+                            st.session_state['_v6_pipeline_archive']=rp.checkpoint(root)
+                            st.download_button('Download PRIVATE recovery checkpoint',st.session_state['_v6_pipeline_archive'],'private_research_checkpoint.zip','application/zip',key='_v6_failed_checkpoint')
+                        except Exception as checkpoint_error: st.error('Checkpoint unavailable: '+str(checkpoint_error))
             if b.button('Revoke approval / edit'):
                 rp.revoke(root); st.session_state.pop('_v6_pipeline_archive',None); st.rerun()
         else:
             template=make_template(s,root); text=json.dumps(template,ensure_ascii=False,indent=2)
             if gate==1: st.write('Review the independent audit. Specify every source’s cleaning options and explicit integration mode. Empty cleaning object means trim and normalise headers only; duplicates remain. No silent imputation.')
             if gate==2: st.write('Use the extracted PDF page / DOCX block evidence. Supply grouped research questions and hypotheses with decision rules; record limitations of literature coverage.')
+            if gate==3 and (root/'migration/rc4_original_state.json').is_file(): st.info('Migrated RC4 configuration: approval must use exactly the original settings. No results were imported from Gate 3.')
             if gate==3: st.write('Choose native methods and exact parameters. Copy the schema into your LLM or edit the JSON. Explicitly approve seeds, sample rules, multiplicity and methods. Unsupported analyses remain in their original modules.')
             if gate==4: st.write('Supply your LLM-assisted or human manuscript and mapped RQ answers, hypotheses and numerical claim register. The runner compares listed numeric claims with actual native table cells; prose and citations still need review.')
             if gate==6: st.write('Resolve each review row. Optional shareable_paths are selected artifacts only, after disclosure review; no automated anonymisation. Empty list produces only a private evidence package.')
